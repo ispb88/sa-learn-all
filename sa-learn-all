@@ -1,0 +1,37 @@
+#!/bin/sh
+# sa-learn-all: nightly SpamAssassin Bayes training for one cPanel account, from its own mail folders.
+# https://github.com/ispb88/sa-learn-all  (MIT)
+#
+# Run from the account's crontab. For every mailbox in ~/mail/<domain>/<user>/:
+#   spam folder                      -> learned as spam
+#   every other folder except Trash  -> learned as ham
+#   INBOX                            -> never learned (it is unsorted mail)
+# Only messages changed since the last successful run are learned (ctime newer than a stamp file:
+# moving a message or changing its flags renames the file, which updates ctime; mtime stays at the
+# received date), and only messages received within MAX_AGE_DAYS. With no stamp yet, the first run
+# learns everything within MAX_AGE_DAYS.
+# The new stamp is taken BEFORE scanning, so nothing that arrives mid-run is missed, and it only
+# replaces the old one if learning succeeded.
+# No --force-expire: SpamAssassin auto-expires old tokens (bayes_auto_expire, on by default).
+#
+# Settings (environment variables, all optional):
+SA=${SA:-/usr/local/cpanel/3rdparty/bin/sa-learn}   # sa-learn binary (cPanel's bundled one)
+PREFS=${PREFS:-$HOME/.spamassassin/user_prefs}      # the account's SpamAssassin prefs
+STAMP=${STAMP:-$HOME/.spamassassin/sa-learn-all.stamp}
+SPAM_FOLDER=${SPAM_FOLDER:-.spam}                   # cPanel's spam folder (Maildir name)
+TRASH_FOLDER=${TRASH_FOLDER:-.Trash}
+MAX_AGE_DAYS=${MAX_AGE_DAYS:-365}
+
+touch "$STAMP.new" || exit 1
+if [ -f "$STAMP" ]; then SINCE="-cnewer $STAMP"; else SINCE=""; fi
+ok=1
+
+echo "Learning SPAM..."
+find "$HOME"/mail/*/*/"$SPAM_FOLDER"/cur -type f $SINCE -mtime -"$MAX_AGE_DAYS" \
+  -exec "$SA" -p "$PREFS" --spam {} + || ok=0
+echo "Learning HAM..."
+find "$HOME"/mail/*/*/.[!.]*/cur -type f $SINCE -mtime -"$MAX_AGE_DAYS" \
+  ! -path "*/$SPAM_FOLDER/*" ! -path "*/$TRASH_FOLDER/*" \
+  -exec "$SA" -p "$PREFS" --ham {} + || ok=0
+
+if [ $ok = 1 ]; then mv -f "$STAMP.new" "$STAMP"; else echo "learning failed; stamp not advanced" >&2; exit 1; fi
